@@ -1,3 +1,4 @@
+
 import { DurableObject } from "cloudflare:workers";
 
 export class GameRoom extends DurableObject {
@@ -8,17 +9,16 @@ export class GameRoom extends DurableObject {
 
   async fetch(request) {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("WebSocket connection required", {
-        status: 426
-      });
+      return new Response("WebSocket required", { status: 426 });
     }
 
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
 
+    server.accept();
+
     if (this.clients.size >= 6) {
-      server.accept();
       server.send(JSON.stringify({
         type: "error",
         message: "ROOM_FULL"
@@ -31,7 +31,6 @@ export class GameRoom extends DurableObject {
       });
     }
 
-    server.accept();
     this.clients.add(server);
 
     server.send(JSON.stringify({
@@ -45,8 +44,22 @@ export class GameRoom extends DurableObject {
       players: this.clients.size
     }, server);
 
+    const removeClient = () => {
+      if (!this.clients.has(server)) return;
+
+      this.clients.delete(server);
+
+      this.broadcast({
+        type: "player_left",
+        players: this.clients.size
+      });
+    };
+
     server.addEventListener("message", event => {
-      if (typeof event.data !== "string" || event.data.length > 4096) {
+      if (
+        typeof event.data !== "string" ||
+        event.data.length > 4096
+      ) {
         return;
       }
 
@@ -55,15 +68,6 @@ export class GameRoom extends DurableObject {
         data: event.data
       }, server);
     });
-
-    const removeClient = () => {
-      this.clients.delete(server);
-
-      this.broadcast({
-        type: "player_left",
-        players: this.clients.size
-      });
-    };
 
     server.addEventListener("close", removeClient);
     server.addEventListener("error", removeClient);
@@ -93,37 +97,69 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-
+    // 1. WebSocket test page
     if (url.pathname === "/test") {
-      return new Response(`<!DOCTYPE html>
+      const html = `<!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DARK ZONE Server Test</title>
+<title>DARK ZONE Test</title>
+<style>
+body {
+  background: #111;
+  color: #eee;
+  font-family: Arial;
+  padding: 25px;
+}
+pre {
+  background: #222;
+  padding: 15px;
+  white-space: pre-wrap;
+}
+</style>
 </head>
-<body style="background:#111;color:#eee;font-family:Arial;padding:25px">
+<body>
 <h2>DARK ZONE</h2>
-<p>WebSocket Connection Test</p>
-<pre id="status">Connecting...</pre>
+<p>Multiplayer Connection Test</p>
+<pre id="status">CONNECTING...</pre>
+
 <script>
 const status = document.getElementById("status");
+
+const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+
 const ws = new WebSocket(
-  "wss://" + location.host + "/room/TEST1"
+  protocol + "//" + location.host + "/room/TEST1"
 );
-ws.onopen = () => status.textContent = "CONNECTED";
-ws.onmessage = e => {
-  status.textContent += "\\n" + e.data;
+
+ws.onopen = () => {
+  status.textContent = "CONNECTED";
 };
-ws.onerror = () => status.textContent += "\\nCONNECTION ERROR";
-ws.onclose = e => status.textContent += "\\nCLOSED: " + e.code;
+
+ws.onmessage = event => {
+  status.textContent += "\\n" + event.data;
+};
+
+ws.onerror = () => {
+  status.textContent += "\\nCONNECTION ERROR";
+};
+
+ws.onclose = event => {
+  status.textContent += "\\nCLOSED: " + event.code;
+};
 </script>
 </body>
-</html>`, {
-        headers: { "Content-Type": "text/html; charset=utf-8" }
+</html>`;
+
+      return new Response(html, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store"
+        }
       });
     }
 
-    
+    // 2. Health check
     if (url.pathname === "/health") {
       return Response.json({
         status: "online",
@@ -132,7 +168,10 @@ ws.onclose = e => status.textContent += "\\nCLOSED: " + e.code;
       });
     }
 
-    const match = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{4,20})$/);
+    // 3. Room connection
+    const match = url.pathname.match(
+      /^\/room\/([A-Za-z0-9_-]{4,20})$/
+    );
 
     if (!match) {
       return Response.json({
@@ -140,8 +179,12 @@ ws.onclose = e => status.textContent += "\\nCLOSED: " + e.code;
       }, { status: 404 });
     }
 
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("WebSocket required", { status: 426 });
+    if (
+      request.headers.get("Upgrade")?.toLowerCase() !== "websocket"
+    ) {
+      return new Response("WebSocket required", {
+        status: 426
+      });
     }
 
     const roomId = env.GAME_ROOMS.idFromName(match[1]);
