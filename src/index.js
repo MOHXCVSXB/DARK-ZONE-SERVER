@@ -93,6 +93,37 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+
+    if (url.pathname === "/test") {
+      return new Response(`<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DARK ZONE Server Test</title>
+</head>
+<body style="background:#111;color:#eee;font-family:Arial;padding:25px">
+<h2>DARK ZONE</h2>
+<p>WebSocket Connection Test</p>
+<pre id="status">Connecting...</pre>
+<script>
+const status = document.getElementById("status");
+const ws = new WebSocket(
+  "wss://" + location.host + "/room/TEST1"
+);
+ws.onopen = () => status.textContent = "CONNECTED";
+ws.onmessage = e => {
+  status.textContent += "\\n" + e.data;
+};
+ws.onerror = () => status.textContent += "\\nCONNECTION ERROR";
+ws.onclose = e => status.textContent += "\\nCLOSED: " + e.code;
+</script>
+</body>
+</html>`, {
+        headers: { "Content-Type": "text/html; charset=utf-8" }
+      });
+    }
+
+    
     if (url.pathname === "/health") {
       return Response.json({
         status: "online",
