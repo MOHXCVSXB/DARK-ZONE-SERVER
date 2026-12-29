@@ -3,6 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const MAX_MESSAGE_SIZE = 4096;
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{5}$/;
+const MOVEMENT_INTERVAL_MS = 33;
 
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
@@ -115,6 +116,10 @@ export class GameRoom extends DurableObject {
           await this.startMatch(ws);
           break;
 
+        case "player_state":
+          await this.handlePlayerState(ws, data);
+          break;
+
         default:
           this.sendError(ws, "UNKNOWN_ACTION");
       }
@@ -207,7 +212,8 @@ export class GameRoom extends DurableObject {
     await this.saveRoom(room);
 
     ws.serializeAttachment({
-      playerId: host.id
+      playerId: host.id,
+      lastStateAt: 0
     });
 
     this.send(ws, {
@@ -282,7 +288,8 @@ export class GameRoom extends DurableObject {
     await this.saveRoom(room);
 
     ws.serializeAttachment({
-      playerId: player.id
+      playerId: player.id,
+      lastStateAt: 0
     });
 
     this.send(ws, {
@@ -355,6 +362,118 @@ export class GameRoom extends DurableObject {
     });
   }
 
+  async handlePlayerState(ws, data) {
+    const attachment = this.getPlayer(ws);
+
+    if (!attachment || !attachment.playerId) {
+      this.sendError(ws, "NOT_IN_ROOM");
+      return;
+    }
+
+    const room = await this.getRoom();
+
+    if (!room || room.state !== 2) {
+      this.sendError(ws, "MATCH_NOT_ACTIVE");
+      return;
+    }
+
+    const playerExists = room.players.some(
+      player => player.id === attachment.playerId
+    );
+
+    if (!playerExists) {
+      this.sendError(ws, "PLAYER_NOT_FOUND");
+      return;
+    }
+
+    const state = data.state;
+
+    if (!state || typeof state !== "object" || Array.isArray(state)) {
+      this.sendError(ws, "INVALID_PLAYER_STATE");
+      return;
+    }
+
+    const position = state.position;
+    const velocity = state.velocity;
+
+    if (
+      !Array.isArray(position) ||
+      position.length !== 3 ||
+      !position.every(Number.isFinite)
+    ) {
+      this.sendError(ws, "INVALID_POSITION");
+      return;
+    }
+
+    if (
+      !Array.isArray(velocity) ||
+      velocity.length !== 3 ||
+      !velocity.every(Number.isFinite)
+    ) {
+      this.sendError(ws, "INVALID_VELOCITY");
+      return;
+    }
+
+    if (
+      Math.abs(position[0]) > 10000 ||
+      position[1] < -100 ||
+      position[1] > 1000 ||
+      Math.abs(position[2]) > 10000 ||
+      velocity.some(value => Math.abs(value) > 100)
+    ) {
+      this.sendError(ws, "POSITION_OUT_OF_RANGE");
+      return;
+    }
+
+    if (
+      !Number.isFinite(state.rotation_y) ||
+      Math.abs(state.rotation_y) > 100000
+    ) {
+      this.sendError(ws, "INVALID_ROTATION");
+      return;
+    }
+
+    const flags = [
+      "moving",
+      "running",
+      "crouching",
+      "jumping"
+    ];
+
+    for (const flag of flags) {
+      if (typeof state[flag] !== "boolean") {
+        this.sendError(ws, "INVALID_PLAYER_FLAGS");
+        return;
+      }
+    }
+
+    const now = Date.now();
+    const lastStateAt = attachment.lastStateAt || 0;
+
+    if (now - lastStateAt < MOVEMENT_INTERVAL_MS) {
+      return;
+    }
+
+    ws.serializeAttachment({
+      ...attachment,
+      lastStateAt: now
+    });
+
+    this.broadcast({
+      type: "player_state",
+      player_id: attachment.playerId,
+      state: {
+        position,
+        velocity,
+        rotation_y: state.rotation_y,
+        moving: state.moving,
+        running: state.running,
+        crouching: state.crouching,
+        jumping: state.jumping
+      }
+    }, ws);
+  }
+
   async removePlayer(ws) {
     const attachment = this.getPlayer(ws);
 
@@ -414,7 +533,8 @@ export default {
         status: "online",
         server: "DARK ZONE",
         multiplayer: true,
-        room_system: true
+        room_system: true,
+        movement_sync: true
       });
     }
 
